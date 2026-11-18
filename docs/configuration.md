@@ -146,8 +146,7 @@ and every call path is unchanged.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `run_file` | string | required | The run's settings, written by the wrapper: a JSON object with exactly `run_id` (`sha256:<64 hex>`), `edge_key` (unpadded base64url Ed25519 private key, 32 bytes), `commitment_key` (unpadded base64url, at least 32 bytes) and `blocks` (the file the gateway appends its blocks to). Not measured, since it changes per run. **A run file that cannot be used aborts startup** (`BEHAVIOR_TRACE_UNAVAILABLE`). |
-| `heartbeat_every_blocks` | integer | `10` | A heartbeat block follows every this many blocks. Must be a positive integer. |
+| `run_file` | string | required | The run's settings, written by the wrapper: a JSON object holding `run_id` (`sha256:<64 hex>`), `edge_key` (unpadded base64url Ed25519 private key, 32 bytes), `commitment_key` (unpadded base64url, at least 32 bytes) and `blocks` (the file the gateway appends its blocks to), and optionally `heartbeat` (`every_seconds`, `every_blocks`, from the task contract) and `tips` (the directory the run's edges share their latest blocks in, for heartbeats). Not measured, since it changes per run. **A run file that cannot be used aborts startup** (`BEHAVIOR_TRACE_UNAVAILABLE`). |
 
 ### top-level fields
 

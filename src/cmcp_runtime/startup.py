@@ -203,10 +203,7 @@ def _open_behavior_edge(config: Config) -> ToolEdge | None:
     try:
         from cmcp_runtime.behavior_edge import ToolEdge, load_run
 
-        return ToolEdge(
-            load_run(config.behavior_trace.run_file),
-            heartbeat_every_blocks=config.behavior_trace.heartbeat_every_blocks,
-        )
+        return ToolEdge(load_run(config.behavior_trace.run_file))
     except ImportError as exc:  # agentrust-trace older than its edge module
         _fatal(
             "BEHAVIOR_TRACE_UNAVAILABLE",

@@ -185,16 +185,13 @@ def test_config_digest_ignores_each_excluded_field_of_the_real_config(name: str)
 
 
 def test_behavior_trace_is_measured_but_its_run_file_is_not() -> None:
-    """Turning recording on, or changing its heartbeat, changes what runs."""
+    """Turning recording on changes what runs; which run it records does not."""
     from cmcp_runtime.config import BehaviorTraceConfig, Config
 
     off = config_digest(Config())
     on = config_digest(Config(behavior_trace=BehaviorTraceConfig(run_file="r1.json")))
     other_run = config_digest(Config(behavior_trace=BehaviorTraceConfig(run_file="r2.json")))
-    other_heartbeat = config_digest(
-        Config(behavior_trace=BehaviorTraceConfig(run_file="r1.json", heartbeat_every_blocks=3))
-    )
-    assert on != off and on == other_run and other_heartbeat != on
+    assert on != off and on == other_run
 
 
 def test_sink_policy_is_measured_as_a_mapping_not_its_repr() -> None:

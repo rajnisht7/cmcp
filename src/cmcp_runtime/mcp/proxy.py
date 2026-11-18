@@ -586,6 +586,12 @@ class CMCPProxy:
                 await self._drain_calls(drain_timeout)
                 # Cleanup may fail after draining; durable stores are still safe to close.
                 self._shutdown_drained = True
+                if self._behavior_edge is not None:
+                    # No call is in flight: the last heartbeat follows every recorded call.
+                    try:
+                        await asyncio.to_thread(self._behavior_edge.close)
+                    except Exception:  # noqa: BLE001 - the calls are recorded already
+                        logger.exception("behavior_trace: could not close the cmcp edge")
             async with self._stdio_spawn_lock:
                 await self.aclose()
 

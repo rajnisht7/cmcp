@@ -68,12 +68,11 @@ class BehaviorTraceConfig:
 
     ``run_file`` names the run's settings, written by the wrapper (see
     cmcp_runtime.behavior_edge). It is not measured, since it changes per run
-    and not what code or policy runs; whether recording is on, and its
-    heartbeat setting, are.
+    and not what code or policy runs; whether recording is on is. Heartbeat
+    settings come from the run file, which the task contract sets.
     """
 
     run_file: str
-    heartbeat_every_blocks: int = 10
 
 
 @dataclass
@@ -325,19 +324,15 @@ def _behavior_trace(raw: Any) -> BehaviorTraceConfig | None:
         return None
     if not isinstance(raw, dict):
         raise ConfigError("'behavior_trace' must be a mapping")
-    unknown = set(raw) - {"run_file", "heartbeat_every_blocks"}
+    unknown = set(raw) - {"run_file"}
     if unknown:
         raise ConfigError(
-            f"Unknown behavior_trace key(s) {sorted(unknown)}. "
-            "Valid keys: ['heartbeat_every_blocks', 'run_file']"
+            f"Unknown behavior_trace key(s) {sorted(unknown)}. Valid keys: ['run_file']"
         )
     run_file = raw.get("run_file")
     if not isinstance(run_file, str) or not run_file:
         raise ConfigError("behavior_trace.run_file must be a path")
-    every = raw.get("heartbeat_every_blocks", 10)
-    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
-        raise ConfigError("behavior_trace.heartbeat_every_blocks must be a positive integer")
-    return BehaviorTraceConfig(run_file=run_file, heartbeat_every_blocks=every)
+    return BehaviorTraceConfig(run_file=run_file)
 
 
 def load_config(path: str) -> Config:

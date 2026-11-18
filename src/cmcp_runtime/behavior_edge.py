@@ -55,22 +55,21 @@ class ToolEdge:
     happened, so the gateway logs their failures rather than undoing anything.
     """
 
-    def __init__(self, run: RunContext, *, heartbeat_every_blocks: int = 10) -> None:
-        from agentrust_trace.edge import Committer, EdgeChain, JsonlSink
+    def __init__(self, run: RunContext, *, timer: bool = True) -> None:
+        from agentrust_trace.edge import Committer, open_edge
 
-        if isinstance(heartbeat_every_blocks, bool) or not isinstance(heartbeat_every_blocks, int) or (
-            heartbeat_every_blocks < 1
-        ):
-            raise ConfigError("behavior_trace heartbeat_every_blocks must be a positive integer")
         self.run_id = run.run_id
         self._commit = Committer(run.commitment_key)
-        self._chain = EdgeChain("cmcp", run.edge_key, run_id=run.run_id, sink=JsonlSink(run.blocks))
-        self._every = heartbeat_every_blocks
-        self._since_heartbeat = 0
+        # Heartbeats on the run's settings, and tips shared with the run's other edges.
+        self._live = open_edge(run, "cmcp", timer=timer)
 
     @property
     def tip(self) -> str | None:
-        return self._chain.tip
+        return self._live.chain.tip
+
+    def close(self) -> None:
+        """Stop heartbeats and write the last one. Call once no call is in flight."""
+        self._live.close()
 
     def call(
         self,
@@ -127,10 +126,5 @@ class ToolEdge:
     ) -> str:
         from agentrust_trace.behavior import block_digest
 
-        block = self._chain.append(kind, body, parents=parents, provenance=provenance or None)
-        self._since_heartbeat += 1
-        if self._since_heartbeat >= self._every:
-            self._since_heartbeat = 0
-            # Until edges exchange tips, the one peer known is the wrapper's run_start.
-            self._chain.heartbeat({"wrapper": self.run_id})
+        block = self._live.append(kind, body, parents=parents, provenance=provenance or None)
         return block_digest(block)

@@ -50,8 +50,10 @@ class Run:
             edge_key=self.edge_key,
             commitment_key=self.commitment_key,
             blocks=self.blocks_path,
+            every_seconds=3600,  # timed heartbeats have their own tests in agentrust_trace
+            every_blocks=every,
         )
-        self.edge = ToolEdge(self.context, heartbeat_every_blocks=every)
+        self.edge = ToolEdge(self.context, timer=False)
 
     def edge_blocks(self) -> list[dict[str, Any]]:
         return read_jsonl(self.blocks_path) if self.blocks_path.exists() else []
@@ -182,7 +184,7 @@ async def test_a_call_that_cannot_be_recorded_does_not_happen(tmp_path):
     def broken(_block):
         raise OSError("disk full")
 
-    run.edge._chain._sink = broken
+    run.edge._live.chain._sink = broken
     result = await proxy.call_tool("c1", "test.tool", {"q": "x"})
     assert not result.allowed and result.deny_reason == "behavior_trace_unrecorded"
     proxy._forward_to_upstream.assert_not_awaited()
@@ -282,21 +284,51 @@ def test_load_run_reports_a_bad_file_as_config(tmp_path, problem):
         load_run(tmp_path / "missing.json")
 
 
-@pytest.mark.parametrize("every", [0, -1, True, "3"])
-def test_tool_edge_refuses_a_bad_heartbeat_setting(tmp_path, every):
-    with pytest.raises(ConfigError, match="heartbeat_every_blocks"):
-        ToolEdge(load_run(_run_file(tmp_path)), heartbeat_every_blocks=every)
+@pytest.mark.asyncio
+async def test_shutdown_writes_a_last_heartbeat_after_the_calls(tmp_path):
+    run = Run(tmp_path)
+    proxy = _proxy(run)
+    await proxy.call_tool("c1", "test.tool", {})
+    await proxy.shutdown(drain_timeout=1)
+    kinds = [b["kind"] for b in run.edge_blocks()]
+    assert kinds == ["tool_call", "tool_result", "heartbeat"]
+    assert run.verify()["classification"] == "verified"
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_fails_does_not_fail_shutdown(tmp_path, caplog):
+    run = Run(tmp_path)
+    proxy = _proxy(run)
+
+    def broken():
+        raise OSError("disk full")
+
+    run.edge.close = broken
+    await proxy.shutdown(drain_timeout=1)
+    assert "could not close the cmcp edge" in caplog.text
+
+
+def test_tool_edge_shares_its_tip(tmp_path):
+    from agentrust_trace.edge import TipBoard
+
+    run = Run(tmp_path)
+    context = RunContext(
+        run_id=run.context.run_id, edge_key=run.edge_key, commitment_key=run.commitment_key,
+        blocks=run.blocks_path, tips=tmp_path / "tips",
+    )
+    edge = ToolEdge(context, timer=False)
+    edge.call(tool="t", arguments={}, decision="allow")
+    assert TipBoard(tmp_path / "tips").read() == {"cmcp": edge.tip}
 
 
 @pytest.mark.parametrize(
     "section, message",
     [
         ({"run_file": "run.json"}, None),
-        ({"run_file": "run.json", "heartbeat_every_blocks": 3}, None),
         ([], "must be a mapping"),
         ({}, "run_file"),
         ({"run_file": ""}, "run_file"),
-        ({"run_file": "r", "heartbeat_every_blocks": 0}, "positive integer"),
+        ({"run_file": "r", "heartbeat_every_blocks": 3}, "Unknown behavior_trace key"),
         ({"run_file": "r", "extra": 1}, "Unknown behavior_trace key"),
     ],
 )
@@ -331,7 +363,7 @@ def gateway(tmp_path, monkeypatch):
 
     def make(run_file: pathlib.Path | None) -> str:
         extra = (
-            f"behavior_trace:\n  run_file: {run_file}\n  heartbeat_every_blocks: 5\n"
+            f"behavior_trace:\n  run_file: {run_file}\n"
             if run_file is not None
             else ""
         )
