@@ -172,11 +172,29 @@ def test_config_digest_ignores_each_excluded_field_of_the_real_config(name: str)
     The digest reaches the measurement index and the report nonce, so a token
     rotation must not move it, and a verifier recomputing it must not need the token.
     """
-    from cmcp_runtime.config import Config
+    from cmcp_runtime.config import BehaviorTraceConfig, Config
 
-    unset = config_digest(Config())
-    assert config_digest(Config(**{name: "a"})) == unset
-    assert config_digest(Config(**{name: "b"})) == unset
+    def with_value(value: str) -> Config:
+        if name == "run_file":  # nested: the per-run settings of behavior_trace
+            return Config(behavior_trace=BehaviorTraceConfig(run_file=value))
+        return Config(**{name: value})
+
+    unset = with_value("a") if name == "run_file" else Config()
+    assert config_digest(with_value("a")) == config_digest(unset)
+    assert config_digest(with_value("b")) == config_digest(unset)
+
+
+def test_behavior_trace_is_measured_but_its_run_file_is_not() -> None:
+    """Turning recording on, or changing its heartbeat, changes what runs."""
+    from cmcp_runtime.config import BehaviorTraceConfig, Config
+
+    off = config_digest(Config())
+    on = config_digest(Config(behavior_trace=BehaviorTraceConfig(run_file="r1.json")))
+    other_run = config_digest(Config(behavior_trace=BehaviorTraceConfig(run_file="r2.json")))
+    other_heartbeat = config_digest(
+        Config(behavior_trace=BehaviorTraceConfig(run_file="r1.json", heartbeat_every_blocks=3))
+    )
+    assert on != off and on == other_run and other_heartbeat != on
 
 
 def test_sink_policy_is_measured_as_a_mapping_not_its_repr() -> None:

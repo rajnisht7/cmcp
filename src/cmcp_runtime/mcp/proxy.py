@@ -27,6 +27,7 @@ import httpx
 import rfc8785
 
 from cmcp_runtime.audit.chain import AuditChain
+from cmcp_runtime.behavior_edge import ToolEdge, block_decision
 from cmcp_runtime.catalog.loader import (
     CatalogEntry,
     ToolCatalog,
@@ -135,6 +136,12 @@ class _CallFinalizationState:
     # Set only when a TRACE gate is configured and admitted this call.
     trace_handle: Any = None
     trace_action: dict[str, Any] | None = None
+    # Behavior-trace edge, when configured: the arguments as forwarded, the
+    # tool_call block, the decision it recorded, and the tool_result block.
+    arguments: Any = None
+    edge_call: str | None = None
+    edge_decision: str | None = None
+    edge_result: str | None = None
 
     @property
     def terminal_disposition(self) -> str:
@@ -316,8 +323,11 @@ class CMCPProxy:
         attestation_platform: str = "unknown",
         catalog_scanner: CatalogScanner | None = None,
         trace_gate: TraceGate | None = None,
+        behavior_edge: ToolEdge | None = None,
     ) -> None:
         self._catalog = catalog
+        # Optional. None keeps every call path exactly as it is without blocks.
+        self._behavior_edge = behavior_edge
         # Optional. None keeps every call path exactly as it is without TRACE.
         # A gate only means something if a refusal stops the call, so advisory
         # and silent modes, which let denied calls through, cannot carry one.
@@ -1408,6 +1418,140 @@ class CMCPProxy:
         entry = self._audit.append(entry_type, **fields)  # type: ignore[arg-type]
         finalization.terminal_entry_id = entry.entry_id
         finalization.effect_boundary_state = _EffectBoundaryState.TERMINAL_DURABLE
+        if self._behavior_edge is not None:
+            self._edge_record_terminal(finalization, fields)
+
+    def _edge_record_forward(
+        self,
+        finalization: _CallFinalizationState,
+        entry: CatalogEntry,
+        call_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        policy_rule: str | None,
+        would_have_denied: bool,
+        request_payload_hash: str,
+        sensitivity_before: str,
+        workflow_id: str | None,
+        t0: float,
+        called_at: datetime,
+    ) -> CallResult | None:
+        """Sign the tool_call block before forwarding, or refuse the call.
+
+        An action the run cannot record does not happen.
+        """
+        import time
+
+        assert self._behavior_edge is not None
+        decision = "advisory_deny" if would_have_denied else "allow"
+        try:
+            finalization.edge_call = self._behavior_edge.call(
+                tool=tool_name,
+                arguments=arguments,
+                decision=decision,
+                server=entry.server.url or None,  # as the audit names it; stdio has none
+                rule=policy_rule,
+            )
+            finalization.edge_decision = decision
+            return None
+        except Exception:  # noqa: BLE001 - any failure to record refuses the call
+            logger.exception("behavior_trace: could not record tool=%s; refusing it", tool_name)
+        self._append_call_terminal(
+            finalization,
+            "tool_call",
+            call_id=call_id,
+            tool_name=tool_name,
+            server_identity=entry.server.url,
+            policy_decision="deny",
+            policy_rule_matched="behavior_trace:unrecorded",
+            request_payload_hash=request_payload_hash,
+            session_sensitivity_before=sensitivity_before,
+            session_sensitivity_after=self._session.max_sensitivity,
+            workflow_id=workflow_id,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        self._record_call(
+            tool_name=tool_name,
+            called_at=called_at,
+            duration_ms=elapsed_ms,
+            allowed=False,
+            sensitivity_before=sensitivity_before,
+            stage_results={"behavior_trace": "unrecorded"},
+            call_id=call_id,
+            catalog_entry=entry,
+            policy_decision="deny",
+        )
+        return CallResult(
+            call_id=call_id,
+            tool_name=tool_name,
+            allowed=False,
+            would_have_denied=would_have_denied,
+            response=None,
+            deny_reason="behavior_trace_unrecorded",
+            latency_us=int(elapsed_ms * 1000),
+            audit_entry_hash=self._audit.chain_tip,
+        )
+
+    def _edge_record_result(
+        self,
+        finalization: _CallFinalizationState,
+        tool_name: str,
+        *,
+        ok: bool,
+        result: str | None = None,
+    ) -> None:
+        """Sign what the upstream returned. The call happened, so a failure to
+        record it is logged, not acted on."""
+        if self._behavior_edge is None or finalization.edge_call is None:
+            return
+        try:
+            finalization.edge_result = self._behavior_edge.result(
+                tool=tool_name,
+                call=finalization.edge_call,
+                ok=ok,
+                result=None if result is None else result.encode("utf-8", "surrogatepass"),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("behavior_trace: could not record the result of tool=%s", tool_name)
+
+    def _edge_record_terminal(
+        self, finalization: _CallFinalizationState, fields: dict[str, Any]
+    ) -> None:
+        """Sign the decision a terminal adds: a call refused before forwarding,
+        a decision taken after the result, or a failure with no result yet."""
+        assert self._behavior_edge is not None
+        audit_decision = fields.get("policy_decision")
+        decision = block_decision(audit_decision)
+        tool = fields.get("tool_name") or "unknown"
+        rule = fields.get("policy_rule_matched")
+        server = finalization.server_identity or fields.get("server_identity")
+        try:
+            if finalization.edge_call is None:
+                if decision is not None:
+                    finalization.edge_call = self._behavior_edge.call(
+                        tool=tool,
+                        arguments=finalization.arguments
+                        if finalization.arguments is not None
+                        else {},
+                        decision=decision,
+                        server=server if isinstance(server, str) and server else None,
+                        rule=rule,
+                    )
+                    finalization.edge_decision = decision
+            elif audit_decision == "fault":
+                if finalization.edge_result is None:
+                    finalization.edge_result = self._behavior_edge.result(
+                        tool=tool, call=finalization.edge_call, ok=False
+                    )
+            elif decision is not None and decision != finalization.edge_decision:
+                self._behavior_edge.decision(
+                    tool=tool,
+                    after=finalization.edge_result or finalization.edge_call,
+                    decision=decision,
+                    rule=rule,
+                )
+        except Exception:  # noqa: BLE001 - the terminal is already durable
+            logger.exception("behavior_trace: could not record the terminal of tool=%s", tool)
 
     def _check_execution_available(
         self,
@@ -1564,6 +1708,7 @@ class CMCPProxy:
     ) -> CallResult:
         """Run one call and guarantee one terminal on failure or cancellation."""
         finalization = _CallFinalizationState()
+        finalization.arguments = arguments
         await self._enter_call()
         try:
             try:
@@ -1585,6 +1730,7 @@ class CMCPProxy:
                     # canonical copy so later caller mutation cannot change it.
                     assert finalization.trace_action is not None
                     arguments = finalization.trace_action["arguments"]
+                    finalization.arguments = arguments
                 return await self._call_tool_impl(
                     call_id,
                     tool_name,
@@ -2122,6 +2268,14 @@ class CMCPProxy:
                     latency_us=0,
                     audit_entry_hash=self._audit.chain_tip,
                 )
+        if self._behavior_edge is not None:
+            refused = self._edge_record_forward(
+                _finalization, entry, call_id, tool_name, arguments, policy_rule,
+                would_have_denied, request_payload_hash, sensitivity_before, workflow_id,
+                t0, called_at,
+            )
+            if refused is not None:
+                return refused
         _finalization.failure_stage = "upstream_invocation"
         response_size_exceeded = False
         try:
@@ -2133,12 +2287,15 @@ class CMCPProxy:
                 finalization=_finalization,
             )
             _finalization.effect_boundary_state = _EffectBoundaryState.TRANSPORT_RESPONSE_RECEIVED
+            self._edge_record_result(_finalization, tool_name, ok=True, result=response_text)
         except ResponseSizeExceeded:
             # Reuse the ordinary size-denial path without parsing or scanning a
             # partial body, or pretending that the upstream was never invoked.
             response_size_exceeded = True
             response_text = ""
+            self._edge_record_result(_finalization, tool_name, ok=False)
         except (UpstreamUnavailable, UpstreamToolError) as exc:
+            self._edge_record_result(_finalization, tool_name, ok=False)
             # An upstream error message can contain the complete private input.
             logger.warning("Upstream call failed: tool=%s code=%s", tool_name, exc.code)
             self._append_call_terminal(

@@ -113,6 +113,7 @@ def build_server(ctx: RuntimeContext, *, trace_gate: TraceGate | None = None) ->
         attestation_platform=attestation_platform,
         catalog_scanner=ctx.catalog_scanner,
         trace_gate=trace_gate,
+        behavior_edge=ctx.behavior_edge,
     )
     # AUTH-001: the token validated in run_startup must reach the server, otherwise
     # every protected endpoint is reachable unauthenticated.

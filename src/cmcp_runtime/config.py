@@ -63,6 +63,20 @@ class CatalogConfig:
 
 
 @dataclass
+class BehaviorTraceConfig:
+    """This gateway as the cmcp edge of one behavior-trace run.
+
+    ``run_file`` names the run's settings, written by the wrapper (see
+    cmcp_runtime.behavior_edge). It is not measured, since it changes per run
+    and not what code or policy runs; whether recording is on, and its
+    heartbeat setting, are.
+    """
+
+    run_file: str
+    heartbeat_every_blocks: int = 10
+
+
+@dataclass
 class KillSwitchConfig:
     enabled: bool = False
     window_seconds: int = 300
@@ -150,6 +164,8 @@ class Config:
     #: does not restore the same logical session after restart or across
     #: instances; authenticated session resumption remains tracked in #653.
     session_state_path: str | None = None
+    #: None: no behavior-trace blocks, and every call path as without them.
+    behavior_trace: BehaviorTraceConfig | None = None
     dev_mode: bool = False
     bearer_token: str | None = None
     #: Credential for the operator interface (session reset, catalog exception).
@@ -183,6 +199,7 @@ _KNOWN_TOP_KEYS = {
     "audit_db_path",
     "conformance_profile",
     "session_state_path",
+    "behavior_trace",
 }
 
 # #495: catalog identity and routing are immutable for the process lifetime.
@@ -303,6 +320,26 @@ def _check_no_traversal(field_name: str, path_str: str) -> None:
             )
 
 
+def _behavior_trace(raw: Any) -> BehaviorTraceConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("'behavior_trace' must be a mapping")
+    unknown = set(raw) - {"run_file", "heartbeat_every_blocks"}
+    if unknown:
+        raise ConfigError(
+            f"Unknown behavior_trace key(s) {sorted(unknown)}. "
+            "Valid keys: ['heartbeat_every_blocks', 'run_file']"
+        )
+    run_file = raw.get("run_file")
+    if not isinstance(run_file, str) or not run_file:
+        raise ConfigError("behavior_trace.run_file must be a path")
+    every = raw.get("heartbeat_every_blocks", 10)
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        raise ConfigError("behavior_trace.heartbeat_every_blocks must be a positive integer")
+    return BehaviorTraceConfig(run_file=run_file, heartbeat_every_blocks=every)
+
+
 def load_config(path: str) -> Config:
     """Load and validate cmcp-config.yaml. Raises ConfigError on invalid input."""
     raw: dict[str, Any]
@@ -352,6 +389,8 @@ def load_config(path: str) -> Config:
                 "Unknown agent_manifest key "
                 f"'{key}'. Valid keys: {sorted(_KNOWN_AGENT_MANIFEST_KEYS)}"
             )
+
+    behavior_trace = _behavior_trace(raw.get("behavior_trace"))
 
     ks_raw = raw.get("kill_switch", {})
     if ks_raw is None:
@@ -633,4 +672,5 @@ def load_config(path: str) -> Config:
         bearer_token=bearer_token,
         operator_token=operator_token,
         session_state_path=session_state_path,
+        behavior_trace=behavior_trace,
     )

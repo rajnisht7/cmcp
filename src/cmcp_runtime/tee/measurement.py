@@ -123,7 +123,7 @@ _DIGEST_PREFIX = b"cmcp-gateway-measurement-v1"
 
 # Config keys never measured: they carry secrets, or they vary per process without
 # changing what code or policy is running.
-_CONFIG_SECRET_KEYS = frozenset({"bearer_token", "operator_token"})
+_CONFIG_SECRET_KEYS = frozenset({"bearer_token", "operator_token", "run_file"})
 
 
 class MeasurementUnavailable(CMCPError):

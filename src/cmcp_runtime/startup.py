@@ -23,6 +23,7 @@ from cmcp_runtime.agent_manifest import (
 )
 from cmcp_runtime.audit.keys import SigningKey
 from cmcp_runtime.audit.store import SqliteAuditStore
+from cmcp_runtime.behavior_edge import ToolEdge
 from cmcp_runtime.catalog.loader import ToolCatalog, load_catalog
 from cmcp_runtime.catalog.scanner import CatalogScanner
 from cmcp_runtime.config import Config, EnforcementMode, load_config
@@ -109,6 +110,8 @@ class RuntimeContext:
     # install makes the code digest uncomputable.
     gateway_measurement: GatewayMeasurement | None = None
     measurement_extend: ExtendResult | None = None
+    #: The cmcp edge of a behavior-trace run. None without ``behavior_trace``.
+    behavior_edge: ToolEdge | None = None
     # The signed TPM2_NV_Certify pair proving the measurement. None when the platform
     # provisions no certified attestation key to sign with; see cmcp_verify.nv_certify.
     measurement_evidence: bytes | None = None
@@ -187,6 +190,32 @@ def _open_session_state_store(config: Config) -> SqliteSessionStateStore | None:
             action="startup_aborted",
         )
         sys.exit(1)
+
+
+def _open_behavior_edge(config: Config) -> ToolEdge | None:
+    """The run's cmcp edge if ``behavior_trace`` is configured, else None.
+
+    A run file that cannot be used stops startup: a gateway told to record a
+    run must not serve calls it cannot record.
+    """
+    if config.behavior_trace is None:
+        return None
+    try:
+        from cmcp_runtime.behavior_edge import RunContext, ToolEdge
+
+        return ToolEdge(
+            RunContext.load(config.behavior_trace.run_file),
+            heartbeat_every_blocks=config.behavior_trace.heartbeat_every_blocks,
+        )
+    except ImportError as exc:  # agentrust-trace older than its edge module
+        _fatal(
+            "BEHAVIOR_TRACE_UNAVAILABLE",
+            f"behavior_trace needs agentrust-trace with agentrust_trace.edge: {exc}",
+            action="startup_aborted",
+        )
+    except (ConfigError, ValueError) as exc:
+        _fatal("BEHAVIOR_TRACE_UNAVAILABLE", str(exc), action="startup_aborted")
+    sys.exit(1)
 
 
 def _degrade_measurement(config: Config, exc: MeasurementUnavailable) -> None:
@@ -984,6 +1013,9 @@ def _run_startup(
     # Step 5g: open the shared, persistent session-state store if configured.
     session_state_store = _open_session_state_store(config)
 
+    # Step 5h: this gateway as the cmcp edge of a behavior-trace run, if configured.
+    behavior_edge = _open_behavior_edge(config)
+
     # A refused first start must not persist a key bound to rejected inputs.
     # Port binding remains the caller's responsibility after this returns.
     sealed_key: HeldSealedKey | None = None
@@ -1010,4 +1042,5 @@ def _run_startup(
         measurement_evidence=measurement_evidence,
         sealed_key=sealed_key,
         session_state_store=session_state_store,
+        behavior_edge=behavior_edge,
     )

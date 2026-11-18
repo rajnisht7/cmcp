@@ -135,6 +135,20 @@ whether the session is also blocked.
 |-------|------|---------|-------------|
 | `drift_policy` | string | `fail_closed` | Action when an approved tool definition changed or was withdrawn. Valid values: `fail_closed` (deny calls in the session) and `warn_only` (route calls while recording the drift). |
 
+### behavior_trace
+
+Optional. With it set, the gateway is the `cmcp` edge of one behavior-trace run (trace-spec
+`docs/rfcs/behavior-trace.md`): it signs a block for each tool call it decides, each result it
+receives, and each decision it takes after a result. Arguments and results enter a block only
+as HMAC commitments under the run's key. A call is forwarded only after its block is written;
+if that fails, the call is refused (`behavior_trace:unrecorded`). Unset, nothing is recorded
+and every call path is unchanged.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `run_file` | string | required | The run's settings, written by the wrapper: a JSON object with exactly `run_id` (`sha256:<64 hex>`), `edge_key` (unpadded base64url Ed25519 private key, 32 bytes), `commitment_key` (unpadded base64url, at least 32 bytes) and `blocks` (the file the gateway appends its blocks to). Not measured, since it changes per run. **A run file that cannot be used aborts startup** (`BEHAVIOR_TRACE_UNAVAILABLE`). |
+| `heartbeat_every_blocks` | integer | `10` | A heartbeat block follows every this many blocks. Must be a positive integer. |
+
 ### top-level fields
 
 | Field | Type | Default | Description |
