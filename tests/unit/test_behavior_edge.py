@@ -10,11 +10,18 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from agentrust_trace import behavior, key_to_jwk
-from agentrust_trace.edge import Committer, new_commitment_key, read_jsonl, start_run
+from agentrust_trace.edge import (
+    Committer,
+    RunContext,
+    identifier,
+    new_commitment_key,
+    read_jsonl,
+    start_run,
+)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from cmcp_runtime.audit.chain import AuditChain
-from cmcp_runtime.behavior_edge import RunContext, ToolEdge, block_decision, identifier
+from cmcp_runtime.behavior_edge import ToolEdge, block_decision, load_run
 from cmcp_runtime.config import AttestationConfig, Config, EnforcementMode, load_config
 from cmcp_runtime.errors import ConfigError, UpstreamToolError
 from cmcp_runtime.session.state import SessionState
@@ -238,25 +245,6 @@ async def test_equal_arguments_commit_equally_within_a_run(tmp_path):
 # ── Pieces ───────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "name, hashed",
-    [
-        ("search", False),
-        ("mcp:server/tool@v1+x", False),
-        ("écho", True),
-        ("my tool", True),
-        ("a#b", True),
-        ("x" * 257, True),
-        ("", True),
-        ("sha256:" + "a" * 64, True),  # never mistaken for a hashed name
-    ],
-)
-def test_identifier(name: str, hashed: bool):
-    value, was_hashed = identifier(name)
-    assert was_hashed is hashed
-    assert value == name if not hashed else value.startswith("sha256:") and len(value) == 71
-
-
 def test_block_decision_maps_the_audit_vocabulary():
     for same in ("allow", "deny", "redact", "advisory_deny", "step_up", "defer"):
         assert block_decision(same) == same
@@ -282,43 +270,22 @@ def _run_file(tmp_path: pathlib.Path, **overrides: Any) -> pathlib.Path:
     return path
 
 
-def test_run_context_loads_a_good_run_file(tmp_path):
-    run = RunContext.load(_run_file(tmp_path))
-    assert run.run_id == "sha256:" + "1" * 64 and len(run.commitment_key) == 32
+def test_load_run_reads_the_wrappers_file(tmp_path):
+    assert load_run(_run_file(tmp_path)).run_id == "sha256:" + "1" * 64
 
 
-@pytest.mark.parametrize(
-    "overrides, message",
-    [
-        ({"run_id": "sha256:xyz"}, "run_id"),
-        ({"edge_key": "AAAA"}, "32-byte"),
-        ({"edge_key": "AB"}, "canonical"),
-        ({"edge_key": 7}, "base64url"),
-        ({"commitment_key": _b64(b"short")}, "at least 32"),
-        ({"blocks": ""}, "path"),
-        ({"blocks": ...}, "exactly"),
-        ({"extra": 1}, "exactly"),
-    ],
-)
-def test_run_context_refuses_a_bad_run_file(tmp_path, overrides, message):
-    with pytest.raises(ConfigError, match=message):
-        RunContext.load(_run_file(tmp_path, **overrides))
-
-
-@pytest.mark.parametrize("text", ['{"run_id": "a", "run_id": "b"}', '{"x": NaN}', "not json"])
-def test_run_context_reads_its_file_strictly(tmp_path, text):
-    path = tmp_path / "run.json"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(ConfigError, match="Cannot read"):
-        RunContext.load(path)
-    with pytest.raises(ConfigError, match="Cannot read"):
-        RunContext.load(tmp_path / "missing.json")
+@pytest.mark.parametrize("problem", [{"run_id": "x"}, {"extra": 1}])
+def test_load_run_reports_a_bad_file_as_config(tmp_path, problem):
+    with pytest.raises(ConfigError, match="behavior_trace run file"):
+        load_run(_run_file(tmp_path, **problem))
+    with pytest.raises(ConfigError, match="behavior_trace run file"):
+        load_run(tmp_path / "missing.json")
 
 
 @pytest.mark.parametrize("every", [0, -1, True, "3"])
 def test_tool_edge_refuses_a_bad_heartbeat_setting(tmp_path, every):
     with pytest.raises(ConfigError, match="heartbeat_every_blocks"):
-        ToolEdge(RunContext.load(_run_file(tmp_path)), heartbeat_every_blocks=every)
+        ToolEdge(load_run(_run_file(tmp_path)), heartbeat_every_blocks=every)
 
 
 @pytest.mark.parametrize(

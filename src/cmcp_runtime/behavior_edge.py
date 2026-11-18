@@ -10,46 +10,25 @@ wrapper writes, never from the agent:
      "commitment_key": "<base64url, at least 32 bytes>",
      "blocks": "<path the gateway appends its blocks to>"}
 
-Arguments and results enter a block only as commitments under the run's key.
+(read by agentrust_trace.edge.load_run_file). Arguments and results enter a block only as commitments under the run's key.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import json
 import logging
 import pathlib
-import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from cmcp_runtime.errors import ConfigError
 
 if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from agentrust_trace.edge import RunContext
 
 logger = logging.getLogger(__name__)
-
-#: The block format's identifier rule (behavior-trace RFC section 2.2).
-_IDENTIFIER = re.compile(r"[A-Za-z0-9._:/@+-]{1,256}")
-_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 #: cMCP's audit decisions that are block decisions. "fault" is an upstream
 #: failure, recorded as an error result, and "n/a" is no decision.
 _DECISIONS = frozenset({"allow", "deny", "redact", "advisory_deny", "step_up", "defer"})
-
-
-def identifier(value: str) -> tuple[str, bool]:
-    """``value`` itself when it is a block identifier, else ``sha256:`` of its
-    UTF-8 bytes. The flag says it was hashed, which the block labels derived.
-
-    Unkeyed on purpose: tool and server names are not secret, and the same name
-    then has the same identifier in every run.
-    """
-    if _IDENTIFIER.fullmatch(value) and not _DIGEST.fullmatch(value):
-        return value, False
-    return "sha256:" + hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest(), True
 
 
 def block_decision(audit_decision: str | None) -> str | None:
@@ -57,50 +36,14 @@ def block_decision(audit_decision: str | None) -> str | None:
     return audit_decision if audit_decision in _DECISIONS else None
 
 
-@dataclass(frozen=True)
-class RunContext:
-    """What the wrapper hands the gateway for one run."""
+def load_run(path: str | pathlib.Path) -> RunContext:
+    """The run file the wrapper wrote for this edge, as a config error if unusable."""
+    from agentrust_trace.edge import load_run_file
 
-    run_id: str
-    edge_key: Ed25519PrivateKey
-    commitment_key: bytes
-    blocks: pathlib.Path
-
-    @classmethod
-    def load(cls, path: str | pathlib.Path) -> RunContext:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        try:
-            raw = json.loads(
-                pathlib.Path(path).read_text(encoding="utf-8"),
-                object_pairs_hook=_unique,
-                parse_constant=_no_constant,
-            )
-        except (OSError, ValueError) as exc:
-            raise ConfigError(f"Cannot read behavior_trace run file: {exc}") from exc
-        if not isinstance(raw, dict) or set(raw) != {
-            "run_id", "edge_key", "commitment_key", "blocks",
-        }:
-            raise ConfigError(
-                "behavior_trace run file must hold exactly run_id, edge_key, "
-                "commitment_key and blocks"
-            )
-        if not isinstance(raw["run_id"], str) or not _DIGEST.fullmatch(raw["run_id"]):
-            raise ConfigError("behavior_trace run_id must be sha256:<64 hex>")
-        seed = _b64url(raw["edge_key"], "edge_key")
-        if len(seed) != 32:
-            raise ConfigError("behavior_trace edge_key must be a 32-byte Ed25519 key")
-        commitment_key = _b64url(raw["commitment_key"], "commitment_key")
-        if len(commitment_key) < 32:
-            raise ConfigError("behavior_trace commitment_key must be at least 32 bytes")
-        if not isinstance(raw["blocks"], str) or not raw["blocks"]:
-            raise ConfigError("behavior_trace blocks must be a path")
-        return cls(
-            run_id=raw["run_id"],
-            edge_key=Ed25519PrivateKey.from_private_bytes(seed),
-            commitment_key=commitment_key,
-            blocks=pathlib.Path(raw["blocks"]),
-        )
+    try:
+        return load_run_file(path)
+    except ValueError as exc:
+        raise ConfigError(f"behavior_trace run file: {exc}") from exc
 
 
 class ToolEdge:
@@ -169,6 +112,8 @@ class ToolEdge:
 
     @staticmethod
     def _name(body: dict[str, Any], provenance: dict[str, str], member: str, value: str) -> None:
+        from agentrust_trace.edge import identifier
+
         body[member], hashed = identifier(value)
         if hashed:
             provenance[f"/body/{member}"] = "derived"
@@ -189,25 +134,3 @@ class ToolEdge:
             # Until edges exchange tips, the one peer known is the wrapper's run_start.
             self._chain.heartbeat({"wrapper": self.run_id})
         return block_digest(block)
-
-
-def _b64url(value: Any, name: str) -> bytes:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value) or len(value) % 4 == 1:
-        raise ConfigError(f"behavior_trace {name} must be unpadded base64url")
-    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != value:
-        raise ConfigError(f"behavior_trace {name} must be canonical base64url")
-    return raw
-
-
-def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate JSON member {key!r}")
-        out[key] = value
-    return out
-
-
-def _no_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant {token}")
