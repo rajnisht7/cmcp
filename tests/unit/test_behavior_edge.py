@@ -354,11 +354,16 @@ def test_startup_without_the_section_has_no_edge(gateway):
     assert run_startup(gateway(None)).behavior_edge is None
 
 
-@pytest.mark.parametrize("problem", ["missing", "bad"])
+@pytest.mark.parametrize("problem", ["missing", "bad", "unwritable"])
 def test_startup_refuses_a_run_it_cannot_record(gateway, tmp_path, caplog, problem):
     from cmcp_runtime.startup import run_startup
 
-    run_file = tmp_path / "missing.json" if problem == "missing" else _run_file(tmp_path, run_id="x")
+    (tmp_path / "a-dir").mkdir()
+    run_file = {
+        "missing": lambda: tmp_path / "missing.json",
+        "bad": lambda: _run_file(tmp_path, run_id="x"),
+        "unwritable": lambda: _run_file(tmp_path, blocks=str(tmp_path / "a-dir")),
+    }[problem]()
     config = gateway(run_file)
     with caplog.at_level("CRITICAL"), pytest.raises(SystemExit) as exc:
         run_startup(config)
