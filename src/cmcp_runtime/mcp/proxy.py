@@ -2293,7 +2293,11 @@ class CMCPProxy:
                 finalization=_finalization,
             )
             _finalization.effect_boundary_state = _EffectBoundaryState.TRANSPORT_RESPONSE_RECEIVED
-            self._edge_record_result(_finalization, tool_name, ok=True, result=response_text)
+            # A result the tool marked isError is its own failure: an error result.
+            self._edge_record_result(
+                _finalization, tool_name, ok=not _finalization.upstream_is_error,
+                result=response_text,
+            )
         except ResponseSizeExceeded:
             # Reuse the ordinary size-denial path without parsing or scanning a
             # partial body, or pretending that the upstream was never invoked.

@@ -9,8 +9,12 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from agentrust_trace import behavior, key_to_jwk
-from agentrust_trace.edge import (
+
+# agentrust_trace.edge is in trace-spec #722, first released after agentrust-trace 0.11.0.
+pytest.importorskip("agentrust_trace.edge", reason="needs agentrust-trace with its edge module")
+
+from agentrust_trace import behavior, key_to_jwk  # noqa: E402
+from agentrust_trace.edge import (  # noqa: E402
     Committer,
     RunContext,
     identifier,
@@ -18,16 +22,21 @@ from agentrust_trace.edge import (
     read_jsonl,
     start_run,
 )
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
 
-from cmcp_runtime.audit.chain import AuditChain
-from cmcp_runtime.behavior_edge import ToolEdge, block_decision, load_run
-from cmcp_runtime.config import AttestationConfig, Config, EnforcementMode, load_config
-from cmcp_runtime.errors import ConfigError, UpstreamToolError
-from cmcp_runtime.session.state import SessionState
-from tests.unit.conftest import wire_mock_gateway
-from tests.unit.test_mcp_proxy import _make_catalog, _make_evaluator
-from tests.unit.test_startup import _minimal_setup
+from cmcp_runtime.audit.chain import AuditChain  # noqa: E402
+from cmcp_runtime.behavior_edge import ToolEdge, block_decision, load_run  # noqa: E402
+from cmcp_runtime.config import (  # noqa: E402
+    AttestationConfig,
+    Config,
+    EnforcementMode,
+    load_config,
+)
+from cmcp_runtime.errors import ConfigError, UpstreamToolError  # noqa: E402
+from cmcp_runtime.session.state import SessionState  # noqa: E402
+from tests.unit.conftest import wire_mock_gateway  # noqa: E402
+from tests.unit.test_mcp_proxy import _make_catalog, _make_evaluator  # noqa: E402
+from tests.unit.test_startup import _minimal_setup  # noqa: E402
 
 
 class Recorder(list):
@@ -146,6 +155,27 @@ async def test_an_upstream_failure_is_an_error_result(tmp_path):
     call, outcome = run.edge_blocks()
     assert call["body"]["decision"] == "allow"
     assert outcome["body"] == {"tool": "test.tool", "status": "error"}
+    assert run.verify()["classification"] == "verified"
+
+
+@pytest.mark.asyncio
+async def test_a_tools_own_failure_is_an_error_result_with_its_content(tmp_path):
+    run = Run(tmp_path)
+    proxy = _proxy(run)
+
+    async def forward(*args, finalization, **kwargs):
+        finalization.upstream_is_error = True
+        return "disk full"
+
+    proxy._forward_to_upstream = AsyncMock(side_effect=forward)
+    result = await proxy.call_tool("c1", "test.tool", {})
+    assert result.allowed and result.upstream_is_error
+    call, outcome = run.edge_blocks()
+    assert call["body"]["decision"] == "allow"
+    assert outcome["body"] == {
+        "tool": "test.tool", "status": "error",
+        "result": Committer(run.commitment_key).bytes(b"disk full"),
+    }
     assert run.verify()["classification"] == "verified"
 
 
